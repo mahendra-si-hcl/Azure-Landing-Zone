@@ -1,0 +1,308 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "vnetName": {
+      "type": "string",
+      "defaultValue": "CSP-Vnet-01"
+    },
+    "location": {
+      "type": "string"
+    },
+    "addressPrefix": {
+      "type": "string",
+      "defaultValue": "10.0.0.0/16"
+    },
+    "AppGatewaySubnetPrefix": {
+      "type": "string",
+      "defaultValue": "10.0.200.32/27"
+    },
+    "firewallSubnetPrefix": {
+      "type": "string",
+      "defaultValue": "10.0.100.0/26"
+    },
+    "bastionSubnetPrefix": {
+      "type": "string",
+      "defaultValue": "10.0.200.0/27"
+    },
+    "firewallName": {
+      "type": "string",
+      "defaultValue": "CSP-FW"
+    },
+     "nsgName": {
+      "type": "string",
+      "defaultValue": "workload-NSG"
+     },
+    "bastionName": {
+      "type": "string",
+      "defaultValue": "CSP-Bastion"
+    },
+    "firewallPublicIpName": {
+      "type": "string",
+      "defaultValue": "fw-pip"
+    },
+    "bastionPublicIpName": {
+      "type": "string",
+      "defaultValue": "bastion-pip"
+    },
+    "firewallPolicyName": {
+      "type": "string",
+      "defaultValue": "fw-policy"
+    },
+    "workloadSubnetNames": {
+      "type": "array",
+      "defaultValue": [
+        "subnet1",
+        "subnet2",
+        "subnet3",
+        "subnet4"
+      ]
+    },
+    "workloadSubnetPrefixes": {
+      "type": "array",
+      "defaultValue": [
+        "10.0.1.0/24",
+        "10.0.2.0/24",
+        "10.0.3.0/24",
+        "10.0.4.0/24"
+      ]
+    },
+   
+  "deployBastion": { "type": "bool", "defaultValue": true },
+  "deployAppGateway": { "type": "bool", "defaultValue": true }
+
+  },
+
+  "resources": [
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('firewallPublicIpName')]",
+      "location": "[parameters('location')]",
+       "sku": {
+          "name": "Standard"
+       },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('bastionPublicIpName')]",
+      "location": "[parameters('location')]",
+      "condition": "[parameters('deployBastion')]",
+       "sku": {
+          "name": "Standard"
+       },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('vnetName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "[parameters('addressPrefix')]"
+          ]
+        },
+        "subnets": [
+          {"name": "AzureFirewallSubnet",
+            "properties": {
+              "addressPrefix": "[parameters('firewallSubnetPrefix')]"
+            }
+          },
+          {
+            "name": "AzureBastionSubnet",
+            "properties": {
+              "addressPrefix": "[parameters('bastionSubnetPrefix')]"
+            }
+          },
+          {
+            "name": "AppGatewaySubnet",
+            "properties": {
+              "addressPrefix": "[parameters('AppGatewaySubnetPrefix')]"
+            }
+          }
+        ]
+      }
+    },
+    {
+  "type": "Microsoft.Network/virtualNetworks/subnets",
+  "apiVersion": "2023-05-01",
+  "name": "[concat(parameters('vnetName'), '/', parameters('workloadSubnetNames')[copyIndex()])]",
+  "dependsOn": [
+    "[resourceId('Microsoft.Network/virtualNetworks', parameters('vnetName'))]",
+    "[resourceId('Microsoft.Network/routeTables', 'workloadRouteTable')]",
+    "[resourceId('Microsoft.Network/networkSecurityGroups', parameters('nsgName'))]"
+   ],
+  "properties": {
+    "addressPrefix": "[parameters('workloadSubnetPrefixes')[copyIndex()]]",
+    "routeTable": {
+      "id": "[resourceId('Microsoft.Network/routeTables', 'workloadRouteTable')]"
+    },
+    "networkSecurityGroup": {
+      "id": "[resourceId('Microsoft.Network/networkSecurityGroups', parameters('nsgName'))]"
+    }
+  },
+  "copy": {
+    "name": "workloadSubnets",
+    "count": "[length(parameters('workloadSubnetNames'))]"
+  }
+},
+    {
+      "type": "Microsoft.Network/firewallPolicies",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('firewallPolicyName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "threatIntelMode": "Alert"
+      }
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('firewallName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', parameters('vnetName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', parameters('firewallPublicIpName'))]",
+        "[resourceId('Microsoft.Network/firewallPolicies', parameters('firewallPolicyName'))]"
+      ],
+      "properties": {
+        "sku": {
+          "name": "AZFW_VNet",
+          "tier": "Standard"
+        },
+        "threatIntelMode": "Alert",
+        "ipConfigurations": [
+          {
+            "name": "fwIpConfig",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'AzureFirewallSubnet')]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', parameters('firewallPublicIpName'))]"
+              }
+            }
+          }
+        ],
+        "firewallPolicy": {
+          "id": "[resourceId('Microsoft.Network/firewallPolicies', parameters('firewallPolicyName'))]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/bastionHosts",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('bastionName')]",
+      "location": "[parameters('location')]",
+      "condition": "[parameters('deployBastion')]",
+      "sku": {
+        "name": "Basic"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', parameters('vnetName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', parameters('bastionPublicIpName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "bastionIPConfig",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'AzureBastionSubnet')]"
+              },
+              "privateIPAllocationMethod": "Dynamic",
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', parameters('bastionPublicIpName'))]"
+
+              }
+            }
+          }
+        ]
+      }
+    },
+    
+  {
+  "type": "Microsoft.Network/routeTables",
+  "apiVersion": "2023-05-01",
+  "name": "workloadRouteTable",
+  "location": "[parameters('location')]",
+  "properties": {
+    "disableBgpRoutePropagation": false
+  }
+},
+{
+  "type": "Microsoft.Network/routeTables/routes",
+  "apiVersion": "2023-05-01",
+  "name": "[concat('workloadRouteTable', '/defaultRouteToFirewall')]",
+  "dependsOn": [
+    "[resourceId('Microsoft.Network/routeTables', 'workloadRouteTable')]",
+    "[resourceId('Microsoft.Network/azureFirewalls', parameters('firewallName'))]"
+  ],
+  "properties": {
+    "addressPrefix": "0.0.0.0/0",
+    "nextHopType": "VirtualAppliance",
+    "nextHopIpAddress": "[reference(resourceId('Microsoft.Network/azureFirewalls', parameters('firewallName'))).ipConfigurations[0].properties.privateIPAddress]"
+  }
+},
+{
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('nsgName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "AllowSSHAndRDPFromBastion",
+            "properties": {
+              "priority": 200,
+              "access": "Allow",
+              "direction": "Inbound",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRanges": [
+                "22",
+                "3389"
+              ],
+              "sourceAddressPrefix": "[parameters('bastionSubnetPrefix')]",
+              "destinationAddressPrefix": "*"
+            }
+          },
+          {
+            "name": "AllowOutboundInternet",
+            "properties": {
+              "priority": 100,
+              "access": "Allow",
+              "direction": "Outbound",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "Internet"
+            }
+          },
+          {
+            "name": "DenyInboundAll",
+            "properties": {
+              "priority": 4000,
+              "access": "Deny",
+              "direction": "Inbound",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
